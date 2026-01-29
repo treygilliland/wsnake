@@ -76,11 +76,62 @@ def generate_handshake_response(key: str) -> str:
 
 
 def decode_frame(frame: bytes) -> bytes:
-    pass
+    print("\n\n---- decoding ----\n\n")
+    print(f"\n{frame=}\n")
+    # Bit 0 FIN: tells whether this is the last message in a series. If it's 0, then the server keeps listening for more parts of the message; otherwise, the server should consider the message delivered. More on this later.
+    first_byte = frame[0]
+
+    print(f"{first_byte=}")
+    fin = first_byte & 0b0000_0001
+    assert fin == 1, f"expect fin to be 1, got: {fin}"
+
+    # Bit 1–3 RSV1, RSV2, RSV3: can be ignored, they are for extensions.
+
+    # Bits 4-7 OPCODE: defines how to interpret the payload data: 0x0 for continuation, 0x1 for text (which is always encoded in UTF-8), 0x2 for binary, and other so-called "control codes" that will be discussed later. In this version of WebSockets, 0x3 to 0x7 and 0xB to 0xF have no meaning.
+    op_code = (first_byte & 0b1111_0000) >> 4  # 0000_1000
+    print(op_code)
+    # assert op_code == 1, f"expect opcode to be 1 for text, got: {op_code}"
+
+    second_byte = frame[1]
+    print(f"{second_byte}")
+    mask = second_byte & 0b0000_0001
+    assert mask == 1, "expect client to send mask=1 (encrypted)"
+
+    bytes_consumed, payload_length = parse_payload_length(
+        frame[1 : min(10, len(frame))]
+    )
+    print(f"{bytes_consumed=},{payload_length=}")
+    next_byte = bytes_consumed + 1
+
+    masking_key = frame[next_byte :: next_byte + 4]
+
+    decoded_payload = decode_payload(masking_key, frame[next_byte + 4 :])
+    print(f"{decoded_payload=}")
+
+    return decoded_payload
 
 
-def encode_frame(data: bytes) -> bytes:
-    pass
+def parse_payload_length(frame: bytes) -> tuple[int, int]:
+    # Read bits 9-15 (inclusive) and interpret that as an unsigned integer
+    # If it's 125 or less, then that's the length; you're done. If it's 126, go to step 2. If it's 127, go to step 3.
+    maybe_length = (frame[0] & 0b1111_1110) >> 1
+
+    if maybe_length <= 125:
+        return (1, int(maybe_length))
+
+    elif maybe_length == 126:
+        next_two_bytes = frame[1:3]
+        print(f"{next_two_bytes=}")
+        return (3, int.from_bytes(next_two_bytes))
+    else:
+        next_bytes = frame[1:]
+        print(f"{next_bytes=}")
+        return (9, int.from_bytes(next_bytes))
+
+
+def decode_payload(masking_key: bytes, frame: bytes) -> bytes:
+    assert len(masking_key) == 4, "mask should be len of 4"
+    return bytes(map(lambda x: x[1] ^ masking_key[x[0] % 4], enumerate(frame)))
 
 
 def main():
@@ -131,9 +182,9 @@ def main():
                         print("Client closed the connection.")
                         break
 
-                    decoded_data = decode_frame(data)
-                    encoded_data = encode_frame(decoded_data)
-                    conn.sendall(encoded_data)
+                    _ = decode_frame(data)
+                    # encoded_data = encode_frame(decoded_data)
+                    # conn.sendall(encoded_data)
 
                 conn.close()
 
